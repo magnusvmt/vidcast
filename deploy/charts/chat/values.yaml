@@ -25,6 +25,14 @@ probes:
 env:
   - name: VERSION
     value: dev
+  # Chat verifies the users service's access tokens to establish who's
+  # speaking, so it must share users' JWT_SECRET. In development both fall
+  # back to the same built-in dev secret; any other ENVIRONMENT refuses to
+  # start without a real JWT_SECRET (>= 32 chars), which must then be set
+  # identically on both charts. Explicit (like users) so deployed behavior
+  # doesn't silently change if the app's default is ever edited.
+  - name: ENVIRONMENT
+    value: development
 
 resources:
   requests:

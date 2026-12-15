@@ -28,13 +28,19 @@ func main() {
 		}
 	}()
 
+	jwtSecret, err := resolveJWTSecret(getEnv("ENVIRONMENT", ""), os.Getenv("JWT_SECRET"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	verifier := newTokenVerifier(jwtSecret)
+
 	broker := newBroker(shards...)
 	hub := newHub(context.Background(), broker)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", newRootHandler(version))
 	mux.HandleFunc("/healthz", newHealthHandler(shards))
-	mux.HandleFunc("/ws", newWebSocketHandler(hub, broker))
+	mux.HandleFunc("/ws", newWebSocketHandler(hub, broker, verifier))
 
 	log.Printf("chat listening on %s (version %s, redis shards %v)", addr, version, redisAddrs)
 	if err := http.ListenAndServe(addr, mux); err != nil {
