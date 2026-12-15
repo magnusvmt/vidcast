@@ -376,6 +376,9 @@ jobs:
             exit 0
           elif [ "$existing" = "OPEN" ]; then
             echo "Reusing the open GitOps bump PR for $branch."
+          elif [ "$existing" = "CLOSED" ]; then
+            echo "Reopening the closed GitOps bump PR for $branch."
+            gh pr reopen "$branch"
           else
             git checkout -b "$branch"
             git add deploy/argocd/apps/echo.yaml deploy/argocd/apps/chat.yaml deploy/argocd/apps/users.yaml deploy/argocd/apps/mediamtx.yaml
@@ -406,6 +409,13 @@ jobs:
             exit 0
           fi
           merge_state=$(gh pr view "$branch" --json mergeStateStatus --jq .mergeStateStatus 2>/dev/null || true)
+          # mergeStateStatus can be UNKNOWN right after PR creation (lazy
+          # computation). Poll briefly while it resolves.
+          for _ in 1 2 3; do
+            if [ "$merge_state" != "UNKNOWN" ]; then break; fi
+            sleep 2
+            merge_state=$(gh pr view "$branch" --json mergeStateStatus --jq .mergeStateStatus 2>/dev/null || true)
+          done
           if [ "$merge_state" = "CLEAN" ]; then
             if merge_err=$(gh pr merge "$branch" --squash 2>&1); then
               echo "PR was already mergeable; merged directly."
