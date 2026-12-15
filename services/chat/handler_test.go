@@ -23,7 +23,7 @@ func newTestServer(t *testing.T, redisAddr string) *httptest.Server {
 	hub := newHub(context.Background(), broker)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/ws", newWebSocketHandler(hub, broker, newTokenVerifier([]byte(testSecret))))
+	mux.HandleFunc("/ws", newWebSocketHandler(hub, broker, newTokenVerifier([]byte(testSecret)), newConnTracker()))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv

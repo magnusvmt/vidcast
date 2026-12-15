@@ -24,7 +24,12 @@ import (
 // closed with StatusPolicyViolation if it tries to send one. An invalid
 // token is rejected with 401 rather than downgraded to anonymous, so a
 // client with an expired session finds out immediately.
-func newWebSocketHandler(hub *Hub, broker *Broker, verifier *tokenVerifier) http.HandlerFunc {
+//
+// Every connection is registered with tracker so graceful shutdown can wait
+// for it: once the tracker starts draining, new upgrades are refused with
+// 503 and existing connections are closed with StatusGoingAway, telling
+// clients to reconnect (to another pod) rather than treating it as an error.
+func newWebSocketHandler(hub *Hub, broker *Broker, verifier *tokenVerifier, tracker *connTracker) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		room := r.URL.Query().Get("room")
 		if room == "" {
@@ -42,6 +47,12 @@ func newWebSocketHandler(hub *Hub, broker *Broker, verifier *tokenVerifier) http
 			}
 		}
 
+		if !tracker.acquire() {
+			http.Error(w, "server is shutting down", http.StatusServiceUnavailable)
+			return
+		}
+		defer tracker.release()
+
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
@@ -50,6 +61,17 @@ func newWebSocketHandler(hub *Hub, broker *Broker, verifier *tokenVerifier) http
 
 		ctx, stop := context.WithCancel(r.Context())
 		defer stop()
+
+		// On shutdown, send a Going Away close frame. Close is safe to call
+		// concurrently with Read: the read loop below sees the connection
+		// close and falls through to the normal cleanup path.
+		go func() {
+			select {
+			case <-tracker.closing():
+				_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
+			case <-ctx.Done():
+			}
+		}()
 
 		c := &client{send: make(chan []byte, 16)}
 		hub.join(room, c)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -36,16 +37,28 @@ func main() {
 
 	broker := newBroker(shards...)
 	hub := newHub(context.Background(), broker)
+	tracker := newConnTracker()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", newRootHandler(version))
 	mux.HandleFunc("/healthz", newHealthHandler(shards))
-	mux.HandleFunc("/ws", newWebSocketHandler(hub, broker, verifier))
+	mux.HandleFunc("/ws", newWebSocketHandler(hub, broker, verifier, tracker))
 
-	log.Printf("chat listening on %s (version %s, redis shards %v)", addr, version, redisAddrs)
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	ctx, stop := shutdownSignalContext(context.Background())
+	defer stop()
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
 		log.Fatal(err)
 	}
+	log.Printf("chat listening on %s (version %s, redis shards %v)", addr, version, redisAddrs)
+	// Returned rather than log.Fatal'd so the deferred Redis client Close
+	// calls still run on the way out.
+	if err := serve(ctx, &http.Server{Handler: mux}, ln, tracker, shutdownTimeout); err != nil {
+		log.Printf("chat: shutdown: %v", err)
+		return
+	}
+	log.Print("chat: shut down cleanly")
 }
 
 // getRedisAddrs reads REDIS_ADDR as a comma-separated list of Redis
