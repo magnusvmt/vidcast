@@ -1,8 +1,7 @@
 import pytest
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
 
-from tests.conftest import fake_postgres_integrity_error
+from tests.conftest import fail_next_commit_with, fake_postgres_integrity_error
 
 
 def test_register_creates_account(client):
@@ -382,19 +381,12 @@ def test_register_rate_limits_repeated_attempts_from_one_ip(client, monkeypatch)
     assert "Retry-After" in response.headers
 
 
-def _fail_next_commit_with(monkeypatch, exc):
-    def raising_commit(self):
-        raise exc
-
-    monkeypatch.setattr(Session, "commit", raising_commit)
-
-
 @pytest.mark.parametrize(
     "constraint",
     ["ix_users_username", "ix_users_email", "ix_users_username_lower", "ix_users_email_lower"],
 )
 def test_register_maps_postgres_duplicate_user_constraints_to_409(client, monkeypatch, constraint):
-    _fail_next_commit_with(monkeypatch, fake_postgres_integrity_error("23505", constraint))
+    fail_next_commit_with(monkeypatch, fake_postgres_integrity_error("23505", constraint))
 
     response = client.post(
         "/auth/register",
@@ -419,7 +411,7 @@ def test_register_reraises_unrecognised_postgres_integrity_errors(
     client, monkeypatch, sqlstate, constraint
 ):
     exc = fake_postgres_integrity_error(sqlstate, constraint)
-    _fail_next_commit_with(monkeypatch, exc)
+    fail_next_commit_with(monkeypatch, exc)
 
     with pytest.raises(IntegrityError) as excinfo:
         client.post(

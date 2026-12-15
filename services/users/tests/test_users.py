@@ -3,11 +3,9 @@ from datetime import datetime, timezone
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
-
 import app.models as models
 import app.routers.users as users_router
-from tests.conftest import fake_postgres_integrity_error, register_and_login
+from tests.conftest import fail_next_commit_with, fake_postgres_integrity_error, register_and_login
 
 
 def test_me_requires_authentication(client):
@@ -198,17 +196,10 @@ def test_followers_pagination_is_stable_when_timestamps_collide(client, monkeypa
     assert [u["username"] for u in second_page] == ["fan-c"]
 
 
-def _fail_next_commit_with(monkeypatch, exc):
-    def raising_commit(self):
-        raise exc
-
-    monkeypatch.setattr(Session, "commit", raising_commit)
-
-
 def test_follow_treats_postgres_primary_key_violation_as_already_following(client, monkeypatch):
     alice_token = register_and_login(client, "alice")
     register_and_login(client, "bob")
-    _fail_next_commit_with(monkeypatch, fake_postgres_integrity_error("23505", "follows_pkey"))
+    fail_next_commit_with(monkeypatch, fake_postgres_integrity_error("23505", "follows_pkey"))
 
     response = client.post("/users/bob/follow", headers={"Authorization": f"Bearer {alice_token}"})
 
@@ -219,7 +210,7 @@ def test_follow_treats_postgres_primary_key_violation_as_already_following(clien
 def test_follow_maps_postgres_foreign_key_violation_to_404(client, monkeypatch, constraint):
     alice_token = register_and_login(client, "alice")
     register_and_login(client, "bob")
-    _fail_next_commit_with(monkeypatch, fake_postgres_integrity_error("23503", constraint))
+    fail_next_commit_with(monkeypatch, fake_postgres_integrity_error("23503", constraint))
 
     response = client.post("/users/bob/follow", headers={"Authorization": f"Bearer {alice_token}"})
 
@@ -243,7 +234,7 @@ def test_follow_reraises_unrecognised_postgres_integrity_errors(
     alice_token = register_and_login(client, "alice")
     register_and_login(client, "bob")
     exc = fake_postgres_integrity_error(sqlstate, constraint)
-    _fail_next_commit_with(monkeypatch, exc)
+    fail_next_commit_with(monkeypatch, exc)
 
     with pytest.raises(IntegrityError) as excinfo:
         client.post("/users/bob/follow", headers={"Authorization": f"Bearer {alice_token}"})

@@ -4,12 +4,19 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.main as main_module
 from app.database import get_db
 from app.main import app
+
+
+def fail_next_commit_with(monkeypatch, exc):
+    def raising_commit(self):
+        raise exc
+
+    monkeypatch.setattr(Session, "commit", raising_commit)
 
 
 @pytest.fixture()
