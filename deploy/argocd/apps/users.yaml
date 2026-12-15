@@ -16,7 +16,7 @@ spec:
       valuesObject:
         image:
           repository: ghcr.io/magnusvmt/vidcast/users
-          tag: 51c948ed6a5efbc84098a49c0c80e98048d20925
+          tag: 940d81c300b01d662a964d268bcdb00d536aeb20
   destination:
     server: https://kubernetes.default.svc
     namespace: apps
