@@ -7,12 +7,30 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
+from app.db_errors import classify_integrity_error
 from app.models import User
 from app.rate_limit import RateLimiter, RateLimitExceeded, get_client_ip
 from app.schemas import Token, UserCreate, UserOut
 from app.security import DUMMY_PASSWORD_HASH, create_access_token, hash_password, verify_password
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+# Unique constraints that mean "this username/email is already taken" - see
+# app/db_errors.py for how each backend identifies them. Matched exactly, so a
+# future unique constraint on `users` re-raises instead of becoming a 409.
+_DUPLICATE_USER_CONSTRAINTS = frozenset(
+    {
+        # Unique indexes, named identically on both backends; SQLite reports the
+        # functional ones by index name.
+        "ix_users_username",
+        "ix_users_email",
+        "ix_users_username_lower",
+        "ix_users_email_lower",
+        # SQLite reports plain-column unique indexes by column instead.
+        "users.username",
+        "users.email",
+    }
+)
 
 # Module-level singletons so attempt counts are shared across requests within a
 # process. State is per-pod and in-memory (not shared across replicas or
@@ -66,19 +84,13 @@ def register(request: Request, payload: UserCreate, db: Session = Depends(get_db
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        # Check if this is a duplicate username/email constraint violation.
-        # SQLAlchemy wraps the DBAPI exception in exc.orig; both backends' error
-        # text includes the field name ("users_username_key" on Postgres, "users.username"
-        # on SQLite), so checking for the field name alone covers both.
-        exc_str = str(exc.orig).lower()
-        if "username" in exc_str or "email" in exc_str:
-            detail = "username or email already registered"
-        else:
-            # Re-raise if it's some other integrity constraint we didn't expect
+        violation = classify_integrity_error(exc)
+        if violation.kind != "unique" or violation.constraint not in _DUPLICATE_USER_CONSTRAINTS:
+            # Some other integrity failure we didn't expect - surface it as-is.
             raise
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=detail,
+            detail="username or email already registered",
         ) from exc
     db.refresh(user)
     return user

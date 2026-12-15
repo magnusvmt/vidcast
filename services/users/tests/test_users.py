@@ -1,8 +1,11 @@
 from datetime import datetime, timezone
 
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 import app.models as models
-
-from tests.conftest import register_and_login
+import app.routers.users as users_router
+from tests.conftest import fail_next_commit_with, fake_postgres_integrity_error, register_and_login
 
 
 def test_me_requires_authentication(client):
@@ -12,9 +15,7 @@ def test_me_requires_authentication(client):
 
 
 def test_me_rejects_malformed_token(client):
-    response = client.get(
-        "/users/me", headers={"Authorization": "Bearer not-a-jwt"}
-    )
+    response = client.get("/users/me", headers={"Authorization": "Bearer not-a-jwt"})
 
     assert response.status_code == 401
 
@@ -34,9 +35,7 @@ def test_me_rejects_expired_token(client, monkeypatch):
 
     token = register_and_login(client, "alice")
 
-    response = client.get(
-        "/users/me", headers={"Authorization": f"Bearer {token}"}
-    )
+    response = client.get("/users/me", headers={"Authorization": f"Bearer {token}"})
 
     assert response.status_code == 401
 
@@ -114,9 +113,7 @@ def test_follow_and_list_followers(client):
     alice_token = register_and_login(client, "alice")
     register_and_login(client, "bob")
 
-    response = client.post(
-        "/users/bob/follow", headers={"Authorization": f"Bearer {alice_token}"}
-    )
+    response = client.post("/users/bob/follow", headers={"Authorization": f"Bearer {alice_token}"})
     assert response.status_code == 204
 
     followers = client.get("/users/bob/followers").json()
@@ -197,3 +194,69 @@ def test_followers_pagination_is_stable_when_timestamps_collide(client, monkeypa
 
     assert [u["username"] for u in first_page] == ["fan-a", "fan-b"]
     assert [u["username"] for u in second_page] == ["fan-c"]
+
+
+def test_follow_treats_postgres_primary_key_violation_as_already_following(client, monkeypatch):
+    alice_token = register_and_login(client, "alice")
+    register_and_login(client, "bob")
+    fail_next_commit_with(monkeypatch, fake_postgres_integrity_error("23505", "follows_pkey"))
+
+    response = client.post("/users/bob/follow", headers={"Authorization": f"Bearer {alice_token}"})
+
+    assert response.status_code == 204
+
+
+@pytest.mark.parametrize("constraint", ["follows_follower_id_fkey", "follows_followed_id_fkey"])
+def test_follow_maps_postgres_foreign_key_violation_to_404(client, monkeypatch, constraint):
+    alice_token = register_and_login(client, "alice")
+    register_and_login(client, "bob")
+    fail_next_commit_with(monkeypatch, fake_postgres_integrity_error("23503", constraint))
+
+    response = client.post("/users/bob/follow", headers={"Authorization": f"Bearer {alice_token}"})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "user not found"
+
+
+@pytest.mark.parametrize(
+    ("sqlstate", "constraint"),
+    [
+        # A future unique constraint on follows must surface, not be silently
+        # swallowed as an idempotent 204.
+        ("23505", "uq_follows_some_future_constraint"),
+        # Likewise a future foreign key that isn't about the follow target.
+        ("23503", "follows_some_future_fkey"),
+    ],
+)
+def test_follow_reraises_unrecognised_postgres_integrity_errors(
+    client, monkeypatch, sqlstate, constraint
+):
+    alice_token = register_and_login(client, "alice")
+    register_and_login(client, "bob")
+    exc = fake_postgres_integrity_error(sqlstate, constraint)
+    fail_next_commit_with(monkeypatch, exc)
+
+    with pytest.raises(IntegrityError) as excinfo:
+        client.post("/users/bob/follow", headers={"Authorization": f"Bearer {alice_token}"})
+
+    assert excinfo.value is exc
+
+
+def test_follow_maps_sqlite_foreign_key_violation_to_404(client, monkeypatch):
+    # Exercises the real SQLite FK path: the target is deleted after the
+    # _get_user_or_404 check but before the follow insert commits.
+    alice_token = register_and_login(client, "alice")
+    register_and_login(client, "bob")
+    real_get_user_or_404 = users_router._get_user_or_404
+
+    def get_then_delete(username, db):
+        user = real_get_user_or_404(username, db)
+        if username == "bob":
+            db.execute(text("DELETE FROM users WHERE username = 'bob'"))
+        return user
+
+    monkeypatch.setattr(users_router, "_get_user_or_404", get_then_delete)
+
+    response = client.post("/users/bob/follow", headers={"Authorization": f"Bearer {alice_token}"})
+
+    assert response.status_code == 404

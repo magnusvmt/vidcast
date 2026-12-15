@@ -1,3 +1,9 @@
+import pytest
+from sqlalchemy.exc import IntegrityError
+
+from tests.conftest import fail_next_commit_with, fake_postgres_integrity_error
+
+
 def test_register_creates_account(client):
     response = client.post(
         "/auth/register",
@@ -54,9 +60,7 @@ def test_login_accepts_username_case_insensitively(client):
         json={"username": "alice", "email": "alice@example.com", "password": "s3cret-pass"},
     )
 
-    response = client.post(
-        "/auth/login", data={"username": "Alice", "password": "s3cret-pass"}
-    )
+    response = client.post("/auth/login", data={"username": "Alice", "password": "s3cret-pass"})
 
     assert response.status_code == 200
 
@@ -91,9 +95,7 @@ def test_login_returns_access_token_for_valid_credentials(client):
         json={"username": "alice", "email": "alice@example.com", "password": "s3cret-pass"},
     )
 
-    response = client.post(
-        "/auth/login", data={"username": "alice", "password": "s3cret-pass"}
-    )
+    response = client.post("/auth/login", data={"username": "alice", "password": "s3cret-pass"})
 
     assert response.status_code == 200
     body = response.json()
@@ -107,17 +109,13 @@ def test_login_rejects_wrong_password(client):
         json={"username": "alice", "email": "alice@example.com", "password": "s3cret-pass"},
     )
 
-    response = client.post(
-        "/auth/login", data={"username": "alice", "password": "wrong-password"}
-    )
+    response = client.post("/auth/login", data={"username": "alice", "password": "wrong-password"})
 
     assert response.status_code == 401
 
 
 def test_login_rejects_unknown_username(client):
-    response = client.post(
-        "/auth/login", data={"username": "ghost", "password": "irrelevant"}
-    )
+    response = client.post("/auth/login", data={"username": "ghost", "password": "irrelevant"})
 
     assert response.status_code == 401
 
@@ -128,9 +126,7 @@ def test_login_rejects_password_over_bcrypt_byte_limit(client):
         json={"username": "alice", "email": "alice@example.com", "password": "s3cret-pass"},
     )
 
-    response = client.post(
-        "/auth/login", data={"username": "alice", "password": "x" * 73}
-    )
+    response = client.post("/auth/login", data={"username": "alice", "password": "x" * 73})
 
     assert response.status_code == 401
 
@@ -257,9 +253,7 @@ def test_login_locks_out_after_too_many_failed_attempts_from_one_ip(client, monk
         )
         assert response.status_code == 401
 
-    response = client.post(
-        "/auth/login", data={"username": "alice", "password": "wrong-password"}
-    )
+    response = client.post("/auth/login", data={"username": "alice", "password": "wrong-password"})
 
     assert response.status_code == 429
     assert "Retry-After" in response.headers
@@ -274,9 +268,7 @@ def test_login_lockout_also_applies_to_the_correct_password(client, monkeypatch)
     for _ in range(2):
         client.post("/auth/login", data={"username": "alice", "password": "wrong-password"})
 
-    response = client.post(
-        "/auth/login", data={"username": "alice", "password": "s3cret-pass"}
-    )
+    response = client.post("/auth/login", data={"username": "alice", "password": "s3cret-pass"})
 
     assert response.status_code == 429
 
@@ -317,9 +309,7 @@ def test_successful_login_resets_the_lockout_counters(client, monkeypatch):
     )
 
     client.post("/auth/login", data={"username": "alice", "password": "wrong-password"})
-    response = client.post(
-        "/auth/login", data={"username": "alice", "password": "s3cret-pass"}
-    )
+    response = client.post("/auth/login", data={"username": "alice", "password": "s3cret-pass"})
     assert response.status_code == 200
 
     # The earlier failed attempt shouldn't count against the now-reset budget.
@@ -389,3 +379,44 @@ def test_register_rate_limits_repeated_attempts_from_one_ip(client, monkeypatch)
 
     assert response.status_code == 429
     assert "Retry-After" in response.headers
+
+
+@pytest.mark.parametrize(
+    "constraint",
+    ["ix_users_username", "ix_users_email", "ix_users_username_lower", "ix_users_email_lower"],
+)
+def test_register_maps_postgres_duplicate_user_constraints_to_409(client, monkeypatch, constraint):
+    fail_next_commit_with(monkeypatch, fake_postgres_integrity_error("23505", constraint))
+
+    response = client.post(
+        "/auth/register",
+        json={"username": "alice", "email": "alice@example.com", "password": "s3cret-pass"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "username or email already registered"
+
+
+@pytest.mark.parametrize(
+    ("sqlstate", "constraint"),
+    [
+        # A future unique constraint whose name happens to contain "email" must
+        # not be misreported as a duplicate account.
+        ("23505", "ix_users_email_verification_token"),
+        # Nor must a non-unique violation on one of the known constraints' columns.
+        ("23514", "ck_users_username_format"),
+    ],
+)
+def test_register_reraises_unrecognised_postgres_integrity_errors(
+    client, monkeypatch, sqlstate, constraint
+):
+    exc = fake_postgres_integrity_error(sqlstate, constraint)
+    fail_next_commit_with(monkeypatch, exc)
+
+    with pytest.raises(IntegrityError) as excinfo:
+        client.post(
+            "/auth/register",
+            json={"username": "alice", "email": "alice@example.com", "password": "s3cret-pass"},
+        )
+
+    assert excinfo.value is exc
