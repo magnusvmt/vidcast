@@ -1,6 +1,9 @@
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -48,3 +51,18 @@ def register_and_login(client: TestClient, username: str, password: str = "s3cre
         "/auth/login", data={"username": username, "password": password}
     )
     return response.json()["access_token"]
+
+
+def fake_postgres_integrity_error(sqlstate: str, constraint_name: str | None) -> IntegrityError:
+    """Build an IntegrityError shaped like one wrapping a psycopg error.
+
+    psycopg's Diagnostic is only populated from a real server result, so it
+    can't be constructed directly; this mirrors the attributes we read
+    (orig.sqlstate, orig.diag.constraint_name). The message deliberately
+    contains misleading keywords so a substring-based classifier would be
+    caught out.
+    """
+    orig = Exception("unique foreign username email - this text must not be parsed")
+    orig.sqlstate = sqlstate
+    orig.diag = SimpleNamespace(constraint_name=constraint_name)
+    return IntegrityError("INSERT ...", {}, orig)

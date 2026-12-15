@@ -1,3 +1,9 @@
+import pytest
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from tests.conftest import fake_postgres_integrity_error
+
 def test_register_creates_account(client):
     response = client.post(
         "/auth/register",
@@ -389,3 +395,51 @@ def test_register_rate_limits_repeated_attempts_from_one_ip(client, monkeypatch)
 
     assert response.status_code == 429
     assert "Retry-After" in response.headers
+
+
+def _fail_next_commit_with(monkeypatch, exc):
+    def raising_commit(self):
+        raise exc
+
+    monkeypatch.setattr(Session, "commit", raising_commit)
+
+
+@pytest.mark.parametrize(
+    "constraint",
+    ["ix_users_username", "ix_users_email", "ix_users_username_lower", "ix_users_email_lower"],
+)
+def test_register_maps_postgres_duplicate_user_constraints_to_409(client, monkeypatch, constraint):
+    _fail_next_commit_with(monkeypatch, fake_postgres_integrity_error("23505", constraint))
+
+    response = client.post(
+        "/auth/register",
+        json={"username": "alice", "email": "alice@example.com", "password": "s3cret-pass"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "username or email already registered"
+
+
+@pytest.mark.parametrize(
+    ("sqlstate", "constraint"),
+    [
+        # A future unique constraint whose name happens to contain "email" must
+        # not be misreported as a duplicate account.
+        ("23505", "ix_users_email_verification_token"),
+        # Nor must a non-unique violation on one of the known constraints' columns.
+        ("23514", "ck_users_username_format"),
+    ],
+)
+def test_register_reraises_unrecognised_postgres_integrity_errors(
+    client, monkeypatch, sqlstate, constraint
+):
+    exc = fake_postgres_integrity_error(sqlstate, constraint)
+    _fail_next_commit_with(monkeypatch, exc)
+
+    with pytest.raises(IntegrityError) as excinfo:
+        client.post(
+            "/auth/register",
+            json={"username": "alice", "email": "alice@example.com", "password": "s3cret-pass"},
+        )
+
+    assert excinfo.value is exc

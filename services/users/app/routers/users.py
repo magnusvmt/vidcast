@@ -3,11 +3,31 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
+from app.db_errors import classify_integrity_error
 from app.deps import get_current_user
 from app.models import Follow, User
 from app.schemas import PublicUserOut, UserOut
 
 router = APIRouter(prefix="/users", tags=["users"])
+
+# Constraints on `follows` that follow_user knows how to handle - see
+# app/db_errors.py for how each backend identifies them. Matched exactly, so a
+# future constraint on `follows` re-raises instead of being misclassified.
+_FOLLOW_PRIMARY_KEY = frozenset(
+    {
+        "follows_pkey",  # Postgres
+        "follows.follower_id, follows.followed_id",  # SQLite
+    }
+)
+_FOLLOW_USER_FOREIGN_KEYS = frozenset(
+    {
+        "follows_follower_id_fkey",  # Postgres
+        "follows_followed_id_fkey",  # Postgres
+        # SQLite doesn't say which foreign key failed. Both of `follows`' foreign
+        # keys reference users, so on SQLite any FK violation here qualifies.
+        None,
+    }
+)
 
 
 def _get_user_or_404(username: str, db: Session) -> User:
@@ -44,17 +64,16 @@ def follow_user(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        exc_str = str(exc.orig).lower()
-        # A duplicate-follow race violates the composite primary key ("unique" appears
-        # in both SQLite's and Postgres's error text for that).
-        if "unique" in exc_str:
+        violation = classify_integrity_error(exc)
+        # A duplicate-follow race violates the composite primary key.
+        if violation.kind == "unique" and violation.constraint in _FOLLOW_PRIMARY_KEY:
             return  # already following — idempotent success
         # A foreign-key violation means the target user was deleted between the
         # _get_user_or_404 check above and this insert — return 404 instead of 500.
-        if "foreign" in exc_str:
+        if violation.kind == "foreign_key" and violation.constraint in _FOLLOW_USER_FOREIGN_KEYS:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="user not found"
-            )
+            ) from exc
         raise
 
 
