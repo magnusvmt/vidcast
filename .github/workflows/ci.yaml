@@ -358,6 +358,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SERVICES: ${{ steps.bump.outputs.services }}
+          # Who gets assigned/mentioned on bump PRs. Defaults to the repo
+          # owner, which must be a user (an org can't be assigned); set the
+          # BUMP_NOTIFY_USER repo variable if the repo moves to an org.
+          NOTIFY_USER: ${{ vars.BUMP_NOTIFY_USER || github.repository_owner }}
         run: |
           set -e
           git config user.name "github-actions[bot]"
@@ -367,28 +371,45 @@ jobs:
           git add deploy/argocd/apps/echo.yaml deploy/argocd/apps/chat.yaml deploy/argocd/apps/users.yaml deploy/argocd/apps/mediamtx.yaml
           git commit -m "GitOps: bump image tag(s) to ${{ github.sha }} ($SERVICES)"
           git push origin "$branch"
-          owner="${{ github.repository_owner }}"
           if ! gh pr create --base main --head "$branch" \
             --title "GitOps: bump image tag(s) to ${{ github.sha }}" \
             --body "Automated image-tag bump for: $SERVICES. Once merged, ArgoCD's automated sync reconciles the image(s) built from ${{ github.sha }}."; then
             echo "::error::GitOps bump PR creation failed for $branch (enable 'Allow GitHub Actions to create and approve pull requests' under repo Settings)"
             exit 1
           fi
-          # Assigning is what makes GitHub notify the owner; a failure here
+          # Assigning is what makes GitHub notify the user; a failure here
           # shouldn't block the merge, but should be visible in the run.
-          gh pr edit "$branch" --add-assignee "$owner" \
-            || echo "::warning::Could not assign $owner to the GitOps bump PR for $branch"
-          # `--auto` is rejected when the PR is already mergeable (e.g. its
-          # checks finished before this call), so fall back to merging now.
+          gh pr edit "$branch" --add-assignee "$NOTIFY_USER" \
+            || echo "::warning::Could not assign $NOTIFY_USER to the GitOps bump PR for $branch"
+          # `--auto` is rejected with "clean status" when the PR is already
+          # mergeable (its required checks have all passed). Only in that
+          # case merge directly: branch protection still enforces the
+          # required checks, so this never skips CI gating. Any other
+          # `--auto` error (e.g. auto-merge disabled) goes straight to notify.
+          # Like auto-merge, this leaves the head branch for the repo's
+          # branch-deletion setting to handle.
           if merge_err=$(gh pr merge "$branch" --auto --squash 2>&1); then
             echo "Auto-merge enabled."
-          elif gh pr merge "$branch" --squash; then
-            echo "Auto-merge unavailable ($merge_err); merged directly."
-          else
-            gh pr comment "$branch" --body "@$owner this GitOps bump could not be auto-merged or merged directly and needs a manual merge. Auto-merge error: \`$merge_err\`"
-            echo "::error::GitOps bump PR for $branch needs a manual merge: $merge_err"
-            exit 1
+            exit 0
           fi
+          if grep -qi "clean status" <<<"$merge_err"; then
+            if merge_err=$(gh pr merge "$branch" --squash 2>&1); then
+              echo "PR was already mergeable; merged directly."
+              exit 0
+            fi
+          fi
+          {
+            echo "@$NOTIFY_USER this GitOps bump could not be merged automatically and needs a manual merge."
+            echo
+            echo "Last merge error:"
+            echo '```'
+            echo "$merge_err"
+            echo '```'
+          } > "$RUNNER_TEMP/bump-comment.md"
+          gh pr comment "$branch" --body-file "$RUNNER_TEMP/bump-comment.md" \
+            || echo "::warning::Could not comment on the GitOps bump PR for $branch"
+          echo "::error::GitOps bump PR for $branch needs a manual merge: ${merge_err//$'\n'/ }"
+          exit 1
 
   helm:
     name: Helm chart checks
