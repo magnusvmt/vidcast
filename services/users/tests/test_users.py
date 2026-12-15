@@ -17,9 +17,7 @@ def test_me_requires_authentication(client):
 
 
 def test_me_rejects_malformed_token(client):
-    response = client.get(
-        "/users/me", headers={"Authorization": "Bearer not-a-jwt"}
-    )
+    response = client.get("/users/me", headers={"Authorization": "Bearer not-a-jwt"})
 
     assert response.status_code == 401
 
@@ -39,9 +37,7 @@ def test_me_rejects_expired_token(client, monkeypatch):
 
     token = register_and_login(client, "alice")
 
-    response = client.get(
-        "/users/me", headers={"Authorization": f"Bearer {token}"}
-    )
+    response = client.get("/users/me", headers={"Authorization": f"Bearer {token}"})
 
     assert response.status_code == 401
 
@@ -119,9 +115,7 @@ def test_follow_and_list_followers(client):
     alice_token = register_and_login(client, "alice")
     register_and_login(client, "bob")
 
-    response = client.post(
-        "/users/bob/follow", headers={"Authorization": f"Bearer {alice_token}"}
-    )
+    response = client.post("/users/bob/follow", headers={"Authorization": f"Bearer {alice_token}"})
     assert response.status_code == 204
 
     followers = client.get("/users/bob/followers").json()

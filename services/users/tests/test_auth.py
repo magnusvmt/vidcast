@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from tests.conftest import fake_postgres_integrity_error
 
+
 def test_register_creates_account(client):
     response = client.post(
         "/auth/register",
@@ -60,9 +61,7 @@ def test_login_accepts_username_case_insensitively(client):
         json={"username": "alice", "email": "alice@example.com", "password": "s3cret-pass"},
     )
 
-    response = client.post(
-        "/auth/login", data={"username": "Alice", "password": "s3cret-pass"}
-    )
+    response = client.post("/auth/login", data={"username": "Alice", "password": "s3cret-pass"})
 
     assert response.status_code == 200
 
@@ -97,9 +96,7 @@ def test_login_returns_access_token_for_valid_credentials(client):
         json={"username": "alice", "email": "alice@example.com", "password": "s3cret-pass"},
     )
 
-    response = client.post(
-        "/auth/login", data={"username": "alice", "password": "s3cret-pass"}
-    )
+    response = client.post("/auth/login", data={"username": "alice", "password": "s3cret-pass"})
 
     assert response.status_code == 200
     body = response.json()
@@ -113,17 +110,13 @@ def test_login_rejects_wrong_password(client):
         json={"username": "alice", "email": "alice@example.com", "password": "s3cret-pass"},
     )
 
-    response = client.post(
-        "/auth/login", data={"username": "alice", "password": "wrong-password"}
-    )
+    response = client.post("/auth/login", data={"username": "alice", "password": "wrong-password"})
 
     assert response.status_code == 401
 
 
 def test_login_rejects_unknown_username(client):
-    response = client.post(
-        "/auth/login", data={"username": "ghost", "password": "irrelevant"}
-    )
+    response = client.post("/auth/login", data={"username": "ghost", "password": "irrelevant"})
 
     assert response.status_code == 401
 
@@ -134,9 +127,7 @@ def test_login_rejects_password_over_bcrypt_byte_limit(client):
         json={"username": "alice", "email": "alice@example.com", "password": "s3cret-pass"},
     )
 
-    response = client.post(
-        "/auth/login", data={"username": "alice", "password": "x" * 73}
-    )
+    response = client.post("/auth/login", data={"username": "alice", "password": "x" * 73})
 
     assert response.status_code == 401
 
@@ -263,9 +254,7 @@ def test_login_locks_out_after_too_many_failed_attempts_from_one_ip(client, monk
         )
         assert response.status_code == 401
 
-    response = client.post(
-        "/auth/login", data={"username": "alice", "password": "wrong-password"}
-    )
+    response = client.post("/auth/login", data={"username": "alice", "password": "wrong-password"})
 
     assert response.status_code == 429
     assert "Retry-After" in response.headers
@@ -280,9 +269,7 @@ def test_login_lockout_also_applies_to_the_correct_password(client, monkeypatch)
     for _ in range(2):
         client.post("/auth/login", data={"username": "alice", "password": "wrong-password"})
 
-    response = client.post(
-        "/auth/login", data={"username": "alice", "password": "s3cret-pass"}
-    )
+    response = client.post("/auth/login", data={"username": "alice", "password": "s3cret-pass"})
 
     assert response.status_code == 429
 
@@ -323,9 +310,7 @@ def test_successful_login_resets_the_lockout_counters(client, monkeypatch):
     )
 
     client.post("/auth/login", data={"username": "alice", "password": "wrong-password"})
-    response = client.post(
-        "/auth/login", data={"username": "alice", "password": "s3cret-pass"}
-    )
+    response = client.post("/auth/login", data={"username": "alice", "password": "s3cret-pass"})
     assert response.status_code == 200
 
     # The earlier failed attempt shouldn't count against the now-reset budget.

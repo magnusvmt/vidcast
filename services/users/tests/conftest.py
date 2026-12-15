@@ -47,9 +47,7 @@ def register_and_login(client: TestClient, username: str, password: str = "s3cre
         "/auth/register",
         json={"username": username, "email": f"{username}@example.com", "password": password},
     )
-    response = client.post(
-        "/auth/login", data={"username": username, "password": password}
-    )
+    response = client.post("/auth/login", data={"username": username, "password": password})
     return response.json()["access_token"]
 
 

@@ -97,7 +97,9 @@ def test_unknown_driver_errors_are_unclassified():
         (
             "INSERT INTO follows (follower_id, followed_id, created_at) "
             "VALUES (1, 2, CURRENT_TIMESTAMP)",
-            IntegrityViolation(kind="unique", constraint="follows.follower_id, follows.followed_id"),
+            IntegrityViolation(
+                kind="unique", constraint="follows.follower_id, follows.followed_id"
+            ),
         ),
         (
             "INSERT INTO follows (follower_id, followed_id, created_at) "
