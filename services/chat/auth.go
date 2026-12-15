@@ -82,7 +82,7 @@ func (v *tokenVerifier) username(token string) (string, error) {
 // the exposure of one ending up in a URL/access log.
 func tokenFromRequest(r *http.Request) string {
 	const prefix = "Bearer "
-	if header := r.Header.Get("Authorization"); strings.HasPrefix(header, prefix) {
+	if header := r.Header.Get("Authorization"); len(header) > len(prefix) && strings.EqualFold(header[:len(prefix)], prefix) {
 		return header[len(prefix):]
 	}
 	return r.URL.Query().Get("access_token")

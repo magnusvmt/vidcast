@@ -98,6 +98,9 @@ func TestTokenFromRequest(t *testing.T) {
 		{name: "query param", query: "?access_token=abc.def.ghi", want: "abc.def.ghi"},
 		{name: "header wins over query", header: "Bearer from-header", query: "?access_token=from-query", want: "from-header"},
 		{name: "non-bearer header ignored", header: "Basic dXNlcjpwYXNz", want: ""},
+		{name: "lowercase bearer scheme", header: "bearer abc.def.ghi", want: "abc.def.ghi"},
+		{name: "uppercase bearer scheme", header: "BEARER abc.def.ghi", want: "abc.def.ghi"},
+		{name: "empty bearer falls through to query", header: "Bearer ", query: "?access_token=from-query", want: "from-query"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
