@@ -16,16 +16,30 @@ import (
 // subscription delivers back through the hub - including the sender's own
 // message. That single code path is what keeps a single pod's clients and
 // every other pod's clients in sync.
-func newWebSocketHandler(hub *Hub, broker *Broker) http.HandlerFunc {
+//
+// A message's Username is always the subject of the access token verified
+// at handshake time - never anything the client supplies directly - so it
+// can't be used to impersonate another user. A connection with no token is
+// an anonymous, read-only viewer: it receives the room's messages, but is
+// closed with StatusPolicyViolation if it tries to send one. An invalid
+// token is rejected with 401 rather than downgraded to anonymous, so a
+// client with an expired session finds out immediately.
+func newWebSocketHandler(hub *Hub, broker *Broker, verifier *tokenVerifier) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		room := r.URL.Query().Get("room")
 		if room == "" {
 			http.Error(w, "room query parameter is required", http.StatusBadRequest)
 			return
 		}
-		username := r.URL.Query().Get("username")
-		if username == "" {
-			username = "anonymous"
+		var username string // empty = anonymous, read-only
+		if token := tokenFromRequest(r); token != "" {
+			var err error
+			username, err = verifier.username(token)
+			if err != nil {
+				w.Header().Set("WWW-Authenticate", "Bearer")
+				http.Error(w, "invalid or expired access token", http.StatusUnauthorized)
+				return
+			}
 		}
 
 		conn, err := websocket.Accept(w, r, nil)
@@ -72,6 +86,7 @@ func newWebSocketHandler(hub *Hub, broker *Broker) http.HandlerFunc {
 			}
 		}()
 
+		closeStatus, closeReason := websocket.StatusNormalClosure, ""
 		for {
 			// No per-read deadline here: coder/websocket closes the whole
 			// connection when a Read's context is done, not just that one
@@ -81,6 +96,10 @@ func newWebSocketHandler(hub *Hub, broker *Broker) http.HandlerFunc {
 			// unblocks this Read with an error.
 			_, data, err := conn.Read(ctx)
 			if err != nil {
+				break
+			}
+			if username == "" {
+				closeStatus, closeReason = websocket.StatusPolicyViolation, "authentication required to send messages"
 				break
 			}
 
@@ -101,6 +120,6 @@ func newWebSocketHandler(hub *Hub, broker *Broker) http.HandlerFunc {
 		close(c.send)
 		<-writeDone
 
-		conn.Close(websocket.StatusNormalClosure, "")
+		_ = conn.Close(closeStatus, closeReason)
 	}
 }
