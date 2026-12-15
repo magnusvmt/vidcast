@@ -366,33 +366,46 @@ jobs:
           set -e
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          branch="gitops/bump-${{ github.sha }}-${{ github.run_id }}"
-          git checkout -b "$branch"
-          git add deploy/argocd/apps/echo.yaml deploy/argocd/apps/chat.yaml deploy/argocd/apps/users.yaml deploy/argocd/apps/mediamtx.yaml
-          git commit -m "GitOps: bump image tag(s) to ${{ github.sha }} ($SERVICES)"
-          git push origin "$branch"
-          if ! gh pr create --base main --head "$branch" \
-            --title "GitOps: bump image tag(s) to ${{ github.sha }}" \
-            --body "Automated image-tag bump for: $SERVICES. Once merged, ArgoCD's automated sync reconciles the image(s) built from ${{ github.sha }}."; then
-            echo "::error::GitOps bump PR creation failed for $branch (enable 'Allow GitHub Actions to create and approve pull requests' under repo Settings)"
-            exit 1
+          branch="gitops/bump-${{ github.sha }}"
+          # The branch name is per-commit, so a re-run of this job finds the
+          # PR from the first attempt. Reuse it (retrying assign + merge)
+          # instead of failing on `git push` / `gh pr create`.
+          existing=$(gh pr view "$branch" --json state --jq .state 2>/dev/null || true)
+          if [ "$existing" = "MERGED" ]; then
+            echo "GitOps bump PR for $branch is already merged."
+            exit 0
+          elif [ "$existing" = "OPEN" ]; then
+            echo "Reusing the open GitOps bump PR for $branch."
+          else
+            git checkout -b "$branch"
+            git add deploy/argocd/apps/echo.yaml deploy/argocd/apps/chat.yaml deploy/argocd/apps/users.yaml deploy/argocd/apps/mediamtx.yaml
+            git commit -m "GitOps: bump image tag(s) to ${{ github.sha }} ($SERVICES)"
+            git push origin "$branch"
+            if ! gh pr create --base main --head "$branch" \
+              --title "GitOps: bump image tag(s) to ${{ github.sha }}" \
+              --body "Automated image-tag bump for: $SERVICES. Once merged, ArgoCD's automated sync reconciles the image(s) built from ${{ github.sha }}."; then
+              echo "::error::GitOps bump PR creation failed for $branch (enable 'Allow GitHub Actions to create and approve pull requests' under repo Settings)"
+              exit 1
+            fi
           fi
           # Assigning is what makes GitHub notify the user; a failure here
           # shouldn't block the merge, but should be visible in the run.
           gh pr edit "$branch" --add-assignee "$NOTIFY_USER" \
             || echo "::warning::Could not assign $NOTIFY_USER to the GitOps bump PR for $branch"
-          # `--auto` fails when the PR is already clean (all required checks
-          # passed) or when auto-merge is disabled on the repo. Use `gh pr
-          # view` to check merge-state instead of parsing the error message,
-          # which could change across gh CLI versions. If the PR is CLEAN,
-          # merge directly: branch protection still enforces the required
-          # checks, so this never skips CI gating. Like auto-merge, this
-          # leaves the head branch for the repo's branch-deletion setting.
+          # `--auto` is rejected when the PR is already mergeable (its
+          # required checks have all passed). Only when GitHub reports the PR
+          # as CLEAN do we merge directly: branch protection still enforces
+          # the required checks, so this never skips CI gating. Any other
+          # case (e.g. auto-merge disabled while checks are still pending)
+          # notifies right away, before CI finishes - intended, since it
+          # means a repo setting needs fixing.
+          # Like auto-merge, this leaves the head branch for the repo's
+          # branch-deletion setting to handle.
           if merge_err=$(gh pr merge "$branch" --auto --squash 2>&1); then
             echo "Auto-merge enabled."
             exit 0
           fi
-          merge_state=$(gh pr view "$branch" --json mergeStateStatus -q '.mergeStateStatus' 2>&1)
+          merge_state=$(gh pr view "$branch" --json mergeStateStatus --jq .mergeStateStatus 2>/dev/null || true)
           if [ "$merge_state" = "CLEAN" ]; then
             if merge_err=$(gh pr merge "$branch" --squash 2>&1); then
               echo "PR was already mergeable; merged directly."
