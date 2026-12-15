@@ -346,6 +346,13 @@ jobs:
       #     merge --auto` below is rejected)
       # Until both are on, the job still opens the PR (if creation is
       # allowed) - it just needs a human to merge it.
+      #
+      # A PR authored by github-actions notifies nobody by default (the
+      # owner isn't author, reviewer, assignee or mentioned), and a silent
+      # `|| echo` fallback once left PR #137 unmerged for ~4 months. So the
+      # PR is assigned to the repo owner, and if it can be neither
+      # auto-merged nor merged directly, the job mentions the owner on the
+      # PR and fails, turning main's CI red instead of passing quietly.
       - name: Open GitOps image-bump PR
         if: steps.bump.outputs.services != ''
         env:
@@ -360,11 +367,28 @@ jobs:
           git add deploy/argocd/apps/echo.yaml deploy/argocd/apps/chat.yaml deploy/argocd/apps/users.yaml deploy/argocd/apps/mediamtx.yaml
           git commit -m "GitOps: bump image tag(s) to ${{ github.sha }} ($SERVICES)"
           git push origin "$branch"
-          gh pr create --base main --head "$branch" \
+          owner="${{ github.repository_owner }}"
+          if ! gh pr create --base main --head "$branch" \
             --title "GitOps: bump image tag(s) to ${{ github.sha }}" \
-            --body "Automated image-tag bump for: $SERVICES. Once merged, ArgoCD's automated sync reconciles the image(s) built from ${{ github.sha }}." \
-            || echo "PR creation failed (enable 'Allow GitHub Actions to create and approve pull requests' under repo Settings)"
-          gh pr merge "$branch" --auto --squash || echo "Auto-merge unavailable (enable it under repo Settings) - PR is open for manual merge."
+            --body "Automated image-tag bump for: $SERVICES. Once merged, ArgoCD's automated sync reconciles the image(s) built from ${{ github.sha }}."; then
+            echo "::error::GitOps bump PR creation failed for $branch (enable 'Allow GitHub Actions to create and approve pull requests' under repo Settings)"
+            exit 1
+          fi
+          # Assigning is what makes GitHub notify the owner; a failure here
+          # shouldn't block the merge, but should be visible in the run.
+          gh pr edit "$branch" --add-assignee "$owner" \
+            || echo "::warning::Could not assign $owner to the GitOps bump PR for $branch"
+          # `--auto` is rejected when the PR is already mergeable (e.g. its
+          # checks finished before this call), so fall back to merging now.
+          if merge_err=$(gh pr merge "$branch" --auto --squash 2>&1); then
+            echo "Auto-merge enabled."
+          elif gh pr merge "$branch" --squash; then
+            echo "Auto-merge unavailable ($merge_err); merged directly."
+          else
+            gh pr comment "$branch" --body "@$owner this GitOps bump could not be auto-merged or merged directly and needs a manual merge. Auto-merge error: \`$merge_err\`"
+            echo "::error::GitOps bump PR for $branch needs a manual merge: $merge_err"
+            exit 1
+          fi
 
   helm:
     name: Helm chart checks
