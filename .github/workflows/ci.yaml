@@ -366,7 +366,7 @@ jobs:
           set -e
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          branch="gitops/bump-${{ github.sha }}"
+          branch="gitops/bump-${{ github.sha }}-${{ github.run_id }}"
           git checkout -b "$branch"
           git add deploy/argocd/apps/echo.yaml deploy/argocd/apps/chat.yaml deploy/argocd/apps/users.yaml deploy/argocd/apps/mediamtx.yaml
           git commit -m "GitOps: bump image tag(s) to ${{ github.sha }} ($SERVICES)"
@@ -381,18 +381,19 @@ jobs:
           # shouldn't block the merge, but should be visible in the run.
           gh pr edit "$branch" --add-assignee "$NOTIFY_USER" \
             || echo "::warning::Could not assign $NOTIFY_USER to the GitOps bump PR for $branch"
-          # `--auto` is rejected with "clean status" when the PR is already
-          # mergeable (its required checks have all passed). Only in that
-          # case merge directly: branch protection still enforces the
-          # required checks, so this never skips CI gating. Any other
-          # `--auto` error (e.g. auto-merge disabled) goes straight to notify.
-          # Like auto-merge, this leaves the head branch for the repo's
-          # branch-deletion setting to handle.
+          # `--auto` fails when the PR is already clean (all required checks
+          # passed) or when auto-merge is disabled on the repo. Use `gh pr
+          # view` to check merge-state instead of parsing the error message,
+          # which could change across gh CLI versions. If the PR is CLEAN,
+          # merge directly: branch protection still enforces the required
+          # checks, so this never skips CI gating. Like auto-merge, this
+          # leaves the head branch for the repo's branch-deletion setting.
           if merge_err=$(gh pr merge "$branch" --auto --squash 2>&1); then
             echo "Auto-merge enabled."
             exit 0
           fi
-          if grep -qi "clean status" <<<"$merge_err"; then
+          merge_state=$(gh pr view "$branch" --json mergeStateStatus -q '.mergeStateStatus' 2>&1)
+          if [ "$merge_state" = "CLEAN" ]; then
             if merge_err=$(gh pr merge "$branch" --squash 2>&1); then
               echo "PR was already mergeable; merged directly."
               exit 0
