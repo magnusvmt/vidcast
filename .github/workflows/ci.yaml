@@ -346,25 +346,94 @@ jobs:
       #     merge --auto` below is rejected)
       # Until both are on, the job still opens the PR (if creation is
       # allowed) - it just needs a human to merge it.
+      #
+      # A PR authored by github-actions notifies nobody by default (the
+      # owner isn't author, reviewer, assignee or mentioned), and a silent
+      # `|| echo` fallback once left PR #137 unmerged for ~4 months. So the
+      # PR is assigned to the repo owner, and if it can be neither
+      # auto-merged nor merged directly, the job mentions the owner on the
+      # PR and fails, turning main's CI red instead of passing quietly.
       - name: Open GitOps image-bump PR
         if: steps.bump.outputs.services != ''
         env:
           GH_TOKEN: ${{ github.token }}
           SERVICES: ${{ steps.bump.outputs.services }}
+          # Who gets assigned/mentioned on bump PRs. Defaults to the repo
+          # owner, which must be a user (an org can't be assigned); set the
+          # BUMP_NOTIFY_USER repo variable if the repo moves to an org.
+          NOTIFY_USER: ${{ vars.BUMP_NOTIFY_USER || github.repository_owner }}
         run: |
           set -e
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           branch="gitops/bump-${{ github.sha }}"
-          git checkout -b "$branch"
-          git add deploy/argocd/apps/echo.yaml deploy/argocd/apps/chat.yaml deploy/argocd/apps/users.yaml deploy/argocd/apps/mediamtx.yaml
-          git commit -m "GitOps: bump image tag(s) to ${{ github.sha }} ($SERVICES)"
-          git push origin "$branch"
-          gh pr create --base main --head "$branch" \
-            --title "GitOps: bump image tag(s) to ${{ github.sha }}" \
-            --body "Automated image-tag bump for: $SERVICES. Once merged, ArgoCD's automated sync reconciles the image(s) built from ${{ github.sha }}." \
-            || echo "PR creation failed (enable 'Allow GitHub Actions to create and approve pull requests' under repo Settings)"
-          gh pr merge "$branch" --auto --squash || echo "Auto-merge unavailable (enable it under repo Settings) - PR is open for manual merge."
+          # The branch name is per-commit, so a re-run of this job finds the
+          # PR from the first attempt. Reuse it (retrying assign + merge)
+          # instead of failing on `git push` / `gh pr create`.
+          existing=$(gh pr view "$branch" --json state --jq .state 2>/dev/null || true)
+          if [ "$existing" = "MERGED" ]; then
+            echo "GitOps bump PR for $branch is already merged."
+            exit 0
+          elif [ "$existing" = "OPEN" ]; then
+            echo "Reusing the open GitOps bump PR for $branch."
+          elif [ "$existing" = "CLOSED" ]; then
+            echo "Reopening the closed GitOps bump PR for $branch."
+            gh pr reopen "$branch"
+          else
+            git checkout -b "$branch"
+            git add deploy/argocd/apps/echo.yaml deploy/argocd/apps/chat.yaml deploy/argocd/apps/users.yaml deploy/argocd/apps/mediamtx.yaml
+            git commit -m "GitOps: bump image tag(s) to ${{ github.sha }} ($SERVICES)"
+            git push origin "$branch"
+            if ! gh pr create --base main --head "$branch" \
+              --title "GitOps: bump image tag(s) to ${{ github.sha }}" \
+              --body "Automated image-tag bump for: $SERVICES. Once merged, ArgoCD's automated sync reconciles the image(s) built from ${{ github.sha }}."; then
+              echo "::error::GitOps bump PR creation failed for $branch (enable 'Allow GitHub Actions to create and approve pull requests' under repo Settings)"
+              exit 1
+            fi
+          fi
+          # Assigning is what makes GitHub notify the user; a failure here
+          # shouldn't block the merge, but should be visible in the run.
+          gh pr edit "$branch" --add-assignee "$NOTIFY_USER" \
+            || echo "::warning::Could not assign $NOTIFY_USER to the GitOps bump PR for $branch"
+          # `--auto` is rejected when the PR is already mergeable (its
+          # required checks have all passed). Only when GitHub reports the PR
+          # as CLEAN do we merge directly: branch protection still enforces
+          # the required checks, so this never skips CI gating. Any other
+          # case (e.g. auto-merge disabled while checks are still pending)
+          # notifies right away, before CI finishes - intended, since it
+          # means a repo setting needs fixing.
+          # Like auto-merge, this leaves the head branch for the repo's
+          # branch-deletion setting to handle.
+          if merge_err=$(gh pr merge "$branch" --auto --squash 2>&1); then
+            echo "Auto-merge enabled."
+            exit 0
+          fi
+          merge_state=$(gh pr view "$branch" --json mergeStateStatus --jq .mergeStateStatus 2>/dev/null || true)
+          # mergeStateStatus can be UNKNOWN right after PR creation (lazy
+          # computation). Poll briefly while it resolves.
+          for _ in 1 2 3; do
+            if [ "$merge_state" != "UNKNOWN" ]; then break; fi
+            sleep 2
+            merge_state=$(gh pr view "$branch" --json mergeStateStatus --jq .mergeStateStatus 2>/dev/null || true)
+          done
+          if [ "$merge_state" = "CLEAN" ]; then
+            if merge_err=$(gh pr merge "$branch" --squash 2>&1); then
+              echo "PR was already mergeable; merged directly."
+              exit 0
+            fi
+          fi
+          {
+            echo "@$NOTIFY_USER this GitOps bump could not be merged automatically and needs a manual merge."
+            echo
+            echo "Last merge error:"
+            echo '```'
+            echo "$merge_err"
+            echo '```'
+          } > "$RUNNER_TEMP/bump-comment.md"
+          gh pr comment "$branch" --body-file "$RUNNER_TEMP/bump-comment.md" \
+            || echo "::warning::Could not comment on the GitOps bump PR for $branch"
+          echo "::error::GitOps bump PR for $branch needs a manual merge: ${merge_err//$'\n'/ }"
+          exit 1
 
   helm:
     name: Helm chart checks
