@@ -16,7 +16,7 @@ spec:
       valuesObject:
         image:
           repository: ghcr.io/magnusvmt/vidcast/chat
-          tag: 51c948ed6a5efbc84098a49c0c80e98048d20925
+          tag: 62d75a804ab733b10093aeb210b61838e2335d0d
   destination:
     server: https://kubernetes.default.svc
     namespace: apps
