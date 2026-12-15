@@ -28,7 +28,7 @@ func main() {
 		}
 	}()
 
-	jwtSecret, err := resolveJWTSecret(getEnv("ENVIRONMENT", "development"), os.Getenv("JWT_SECRET"))
+	jwtSecret, err := resolveJWTSecret(getEnv("ENVIRONMENT", ""), os.Getenv("JWT_SECRET"))
 	if err != nil {
 		log.Fatal(err)
 	}
